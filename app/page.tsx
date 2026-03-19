@@ -1,65 +1,230 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+import { useEffect, useState } from "react";
+import { supabase } from "@/lib/supabase";
+import EventsMap from "@/components/EventsMap";
+import AddEventModal from "@/components/AddEventModal";
+import { Button } from "@/components/ui/button";
+
+type EventRow = {
+  id: string;
+  rating: number;
+  comment: string | null;
+  visited_at: string;
+  place_id: string;
+  places: {
+    id: string;
+    name: string;
+    category: string;
+    latitude: number;
+    longitude: number;
+  } | null;
+  event_images: { public_url: string }[];
+};
+
+type MarkerEvent = {
+  id: string;
+  place_name: string;
+  category: string;
+  latitude: number;
+  longitude: number;
+  rating: number;
+  comment: string | null;
+  visited_at: string;
+  image_urls: string[];
+};
+
+function getCategoryLabel(category: string) {
+  switch (category) {
+    case "park": return "🌳 Parque";
+    case "slide": return "🛝 Resbaladero";
+    case "playground": return "🎠 Juegos";
+    default: return "📍 Otro";
+  }
+}
+
+export default function HomePage() {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [userId, setUserId] = useState<string | null>(null);
+  const [events, setEvents] = useState<MarkerEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const loadSession = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) {
+        setUserId(session.user.id);
+        await fetchEvents();
+      }
+      setLoading(false);
+    };
+
+    loadSession();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      async (_event, session) => {
+        if (session?.user) {
+          setUserId(session.user.id);
+          await fetchEvents();
+        } else {
+          setUserId(null);
+          setEvents([]);
+        }
+      }
+    );
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  async function fetchEvents() {
+    const { data, error } = await supabase
+      .from("events")
+      .select(
+        `id, rating, comment, visited_at, place_id,
+         places(id, name, category, latitude, longitude),
+         event_images(public_url)`
+      )
+      .order("visited_at", { ascending: false });
+
+    if (error) {
+      console.error(error);
+      return;
+    }
+
+    const mapped: MarkerEvent[] = (data as unknown as EventRow[])
+      .filter((row) => row.places)
+      .map((row) => ({
+        id: row.id,
+        place_name: row.places!.name,
+        category: row.places!.category,
+        latitude: row.places!.latitude,
+        longitude: row.places!.longitude,
+        rating: row.rating,
+        comment: row.comment,
+        visited_at: row.visited_at,
+        image_urls: (row.event_images ?? [])
+          .map((img) => img.public_url)
+          .filter(Boolean),
+      }));
+
+    setEvents(mapped);
+  }
+
+  async function signIn() {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) { alert(error.message); return; }
+    setUserId(data.user.id);
+    await fetchEvents();
+  }
+
+  async function signOut() {
+    await supabase.auth.signOut();
+    setUserId(null);
+    setEvents([]);
+  }
+
+  async function deleteEvent(id: string) {
+    await supabase.from("events").delete().eq("id", id);
+    await fetchEvents();
+  }
+
+  if (loading) {
+    return (
+      <main className="flex min-h-screen items-center justify-center">
+        <div className="text-muted-foreground text-sm">Cargando...</div>
+      </main>
+    );
+  }
+
+  if (!userId) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background p-4">
+        <div className="w-full max-w-xs space-y-4">
+          <h1 className="text-xl font-semibold tracking-tight">Bitácora de parques</h1>
+          <div className="space-y-2">
+            <input
+              className="w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+              type="email"
+              placeholder="Correo"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            <input
+              className="w-full rounded-lg border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-ring"
+              type="password"
+              placeholder="Contraseña"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <Button className="w-full" onClick={signIn}>
+              Iniciar sesión
+            </Button>
+          </div>
         </div>
       </main>
-    </div>
+    );
+  }
+
+  return (
+    <main className="min-h-screen bg-background">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b px-4 py-3">
+        <h1 className="font-semibold tracking-tight">Parques HMO</h1>
+        <div className="flex items-center gap-2">
+          <AddEventModal userId={userId} onCreated={fetchEvents} />
+          <Button variant="outline" size="sm" onClick={signOut}>
+            Salir
+          </Button>
+        </div>
+      </div>
+
+      {/* Map */}
+      <div className="p-4">
+        <EventsMap events={events} />
+      </div>
+
+      {/* Event list */}
+      <div className="px-4 pb-8 space-y-2">
+        <p className="text-xs text-muted-foreground uppercase tracking-wider font-medium">
+          {events.length} {events.length === 1 ? "registro" : "registros"}
+        </p>
+        {events.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-6 text-center">
+            Todavía no hay registros.
+          </p>
+        ) : (
+          events.map((event) => (
+            <div
+              key={event.id}
+              className="rounded-xl border bg-card p-3 flex gap-3"
+            >
+              {event.image_urls.length > 0 && (
+                <img
+                  src={event.image_urls[0]}
+                  alt={event.place_name}
+                  className="h-16 w-16 shrink-0 rounded-lg object-cover"
+                />
+              )}
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm truncate">{event.place_name}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {getCategoryLabel(event.category)} · {"⭐".repeat(event.rating)} · {event.visited_at}
+                </p>
+                {event.comment && (
+                  <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{event.comment}</p>
+                )}
+              </div>
+              <button
+                onClick={() => deleteEvent(event.id)}
+                className="text-muted-foreground hover:text-destructive transition-colors shrink-0 text-xs"
+              >
+                ✕
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </main>
   );
 }
